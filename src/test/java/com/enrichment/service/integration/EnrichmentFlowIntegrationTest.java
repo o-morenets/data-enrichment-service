@@ -8,10 +8,7 @@ import com.github.tomakehurst.wiremock.client.WireMock;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.core.Binding;
-import org.springframework.amqp.core.BindingBuilder;
-import org.springframework.amqp.core.Queue;
-import org.springframework.amqp.core.QueueBuilder;
+import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -113,7 +110,7 @@ class EnrichmentFlowIntegrationTest {
         // Temporary queue bound to the output exchange so the test can observe
         // what the service publishes, mirroring a downstream consumer system.
         Queue testOutputQueue = QueueBuilder.durable("test.output.queue." + messageId).autoDelete().build();
-        Binding testBinding = BindingBuilder.bind(testOutputQueue).to(new org.springframework.amqp.core.DirectExchange(outputExchange))
+        Binding testBinding = BindingBuilder.bind(testOutputQueue).to(new DirectExchange(outputExchange))
                 .with(outputRoutingKey);
         rabbitAdmin.declareQueue(testOutputQueue);
         rabbitAdmin.declareBinding(testBinding);
@@ -122,16 +119,14 @@ class EnrichmentFlowIntegrationTest {
         rabbitTemplate.convertAndSend(inputExchange, inputRoutingKey, incoming);
 
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertThat(resultRepository.findByMessageId(messageId)).isPresent()
-        );
+                assertThat(resultRepository.findByMessageId(messageId)).isPresent());
 
         var savedRow = resultRepository.findByMessageId(messageId).orElseThrow();
         assertThat(savedRow.getUserId()).isEqualTo(userId);
         assertThat(savedRow.isResult()).isTrue();
         assertThat(savedRow.getAction()).isEqualTo("request");
 
-        OutgoingMessage outgoing = (OutgoingMessage) rabbitTemplate.receiveAndConvert(
-                testOutputQueue.getName(), 5000);
+        OutgoingMessage outgoing = (OutgoingMessage) rabbitTemplate.receiveAndConvert(testOutputQueue.getName(), 5000);
         assertThat(outgoing).isNotNull();
         assertThat(outgoing.messageId()).isEqualTo(messageId);
         assertThat(outgoing.result()).isTrue();

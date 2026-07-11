@@ -29,9 +29,6 @@ class EnrichmentServiceTest {
     @Mock
     private ResultPersistenceService persistenceService;
 
-    @Mock
-    private ResultPublisher resultPublisher;
-
     @InjectMocks
     private EnrichmentService enrichmentService;
 
@@ -69,7 +66,6 @@ class EnrichmentServiceTest {
 
         verify(externalApiClient).enrich(message.userId(), message.action());
         verify(persistenceService).save(message, true);
-        verify(resultPublisher).publish(saved);
     }
 
     @Test
@@ -88,7 +84,6 @@ class EnrichmentServiceTest {
 
         verifyNoInteractions(externalApiClient);
         verify(persistenceService, never()).save(any(), anyBoolean());
-        verifyNoInteractions(resultPublisher);
     }
 
     @Test
@@ -103,7 +98,6 @@ class EnrichmentServiceTest {
                 () -> enrichmentService.processMessage(message));
 
         verify(persistenceService, never()).save(any(), anyBoolean());
-        verifyNoInteractions(resultPublisher);
     }
 
     @Test
@@ -118,7 +112,5 @@ class EnrichmentServiceTest {
         assertThrows(
                 RuntimeException.class,
                 () -> enrichmentService.processMessage(message));
-
-        verifyNoInteractions(resultPublisher);
     }
 }

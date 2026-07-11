@@ -5,6 +5,7 @@ import com.enrichment.service.exception.EnrichmentException;
 import com.enrichment.service.exception.TransientEnrichmentException;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,7 +62,7 @@ class ExternalApiClientTest {
     void enrich_transientFailureThenSuccess_retriesAndSucceeds() {
         stubFor(post(urlEqualTo("/api/enrich"))
                 .inScenario("retry")
-                .whenScenarioStateIs("STARTED")
+                .whenScenarioStateIs(Scenario.STARTED)
                 .willReturn(aResponse().withStatus(503))
                 .willSetStateTo("second"));
         stubFor(post(urlEqualTo("/api/enrich"))
@@ -77,8 +78,7 @@ class ExternalApiClientTest {
 
     @Test
     void enrich_repeatedServerErrors_exhaustsRetriesAndThrowsTransient() {
-        stubFor(post(urlEqualTo("/api/enrich"))
-                .willReturn(aResponse().withStatus(500)));
+        stubFor(post(urlEqualTo("/api/enrich")).willReturn(aResponse().withStatus(500)));
 
         assertThatThrownBy(() -> client.enrich(12345678L, "request"))
                 .isInstanceOf(TransientEnrichmentException.class);
@@ -88,8 +88,7 @@ class ExternalApiClientTest {
 
     @Test
     void enrich_clientError_failsFastWithoutRetry() {
-        stubFor(post(urlEqualTo("/api/enrich"))
-                .willReturn(aResponse().withStatus(400)));
+        stubFor(post(urlEqualTo("/api/enrich")).willReturn(aResponse().withStatus(400)));
 
         assertThatThrownBy(() -> client.enrich(12345678L, "request"))
                 .isInstanceOf(EnrichmentException.class);

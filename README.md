@@ -29,17 +29,20 @@ EnrichmentService.processMessage()
         │
         ├─ 2. ExternalApiClient.enrich()  ── HTTP POST to the external API
         │
-        ├─ 3. ResultPersistenceService.save()  ── @Transactional, writes to result
-        │
-        └─ 4. ResultPublisher.publish()  ── only after a successful commit
+        └─ 3. ResultPersistenceService.save()  ── @Transactional,
+                one transaction: INSERT result + INSERT outbox
+                        │
+                        ▼ (separately, outside this transaction)
+                OutboxPublisher (@Scheduled, once a second)
                         │
                         ▼
                 RabbitMQ (output exchange)
 ```
 
 Each step is deliberately isolated in its own Spring bean (`ExternalApiClient`,
-`ResultPersistenceService`, `ResultPublisher`), while `EnrichmentService` only
+`ResultPersistenceService`, `OutboxPublisher`), while `EnrichmentService` only
 orchestrates the calls. This allows:
+
 - unit-testing the business logic with Mockito, mocking all I/O entirely;
 - applying `@Transactional` through the Spring proxy (the proxy wouldn't
   kick in if the method were called as `this.save(...)` from within the
@@ -49,9 +52,9 @@ orchestrates the calls. This allows:
 
 Two types of errors are distinguished when calling the external API:
 
-| Error type                              | Example                              | Behavior                                                  |
-|-------------------------------------------|----------------------------------------|--------------------------------------------------------------|
-| **Unrecoverable** (`EnrichmentException`) | HTTP 4xx (invalid request)             | Fails fast, no retries                                       |
+| Error type                                     | Example                               | Behavior                                                      |
+|------------------------------------------------|---------------------------------------|---------------------------------------------------------------|
+| **Unrecoverable** (`EnrichmentException`)      | HTTP 4xx (invalid request)            | Fails fast, no retries                                        |
 | **Transient** (`TransientEnrichmentException`) | HTTP 5xx, timeout, connection refused | Up to 3 retries with increasing backoff (200ms, 400ms, 600ms) |
 
 If the error persists after all retries (or an unrecoverable error occurs),
@@ -63,41 +66,55 @@ the **Dead Letter Queue** (`enrichment.input.queue.dlq`) — via the
 queue is declared in `RabbitMqConfig`.
 
 The DLQ allows for:
+
 - not losing messages that failed to process;
 - inspecting them manually (via the RabbitMQ management UI) and, if needed,
   republishing them to the main queue once the root cause is fixed (e.g. the
   external API being temporarily unavailable).
 
-### 3. Transactionality and consistency between the DB and the queue
+### 3. Transactionality and consistency between the DB and the queue (Transactional Outbox)
 
 The classic "dual write" problem (writing to the DB **and** sending a
-message atomically) is addressed as follows:
+message atomically) is solved with the **Transactional Outbox** pattern:
 
-1. `ResultPersistenceService.save()` runs inside a `@Transactional` method.
-   Because it's invoked through a Spring proxy from a different bean
-   (`EnrichmentService`), control only returns to the caller **after** the
-   transaction has actually committed (or after a rollback, if an exception
-   occurred).
-2. `ResultPublisher.publish()` is called **only after** `save()` returns
-   successfully — i.e. guaranteed to be after the commit.
+1. `ResultPersistenceService.save()` writes both the `result` row and a
+   matching `outbox` row (holding the outgoing message payload) in **one**
+   `@Transactional` transaction. Since both inserts happen in a single
+   transaction against a single database, atomicity is guaranteed by
+   Postgres's regular ACID guarantees — no distributed transaction or 2PC
+   needed.
+2. `OutboxPublisher` is a separate, independent `@Scheduled` poller (runs
+   every second) that locks a batch of unpublished `outbox` rows
+   (`SELECT ... FOR UPDATE SKIP LOCKED`, so multiple instances of this
+   service could poll concurrently without double-publishing or blocking
+   each other), sends each one to RabbitMQ, and only then marks it
+   `published_at`.
 
-This means: if the DB write fails (an exception is thrown), no message is
-published at all. If the write succeeds, the message will be published. The
-one remaining risk is a failure **after** the commit but **before** the
-RabbitMQ send completes (e.g. a network failure in `RabbitTemplate`). In that
-case, the DB row would exist but the outgoing message wouldn't.
+This eliminates the entire class of "DB write succeeded but the message was
+lost" failures: if the DB write fails, no `outbox` row is created at all. If
+it succeeds, the row is guaranteed to exist and will be picked up by the
+poller **even if the application crashes right after the commit** (it just
+gets picked up later, on the next poll or after restart).
 
-For a test assignment this risk is acceptable and documented; in a
-production setting it would be eliminated with the **Transactional Outbox**
-pattern — the outgoing message would be written to a separate table in the
-same transaction as `result`, and a separate process (a poller, or
-Debezium/CDC) would publish it to RabbitMQ outside the transaction, with
-"at-least-once" delivery guarantees.
+The remaining trade-off is **at-least-once**, not exactly-once, delivery: if
+the process crashes between a successful RabbitMQ send and the commit of the
+`published_at` update, the row will be resent on the next poll. That's
+acceptable here — downstream consumers can dedupe by `messageId`/`logId`,
+the same way our own consumer dedupes incoming messages via
+`UNIQUE(message_id)`.
+
+**A poll-free alternative**: instead of a `@Scheduled` DB poll, one could use
+**Debezium/CDC**, which reads the Postgres WAL and streams changes to the
+`outbox` table straight into Kafka/RabbitMQ — no 1s polling delay and no
+periodic `SELECT` load on the DB. For the scope of this assignment, polling
+is simpler and sufficient; CDC would be justified under higher throughput or
+stricter latency requirements.
 
 ### 4. Idempotency (duplicate protection)
 
 - `message_id` has a `UNIQUE` constraint in the database.
-- Before processing, `EnrichmentService` checks `existsByMessageId` — if the
+- Before processing, `EnrichmentService` checks for an existing row via
+  `findByMessageId` — if the
   message was already processed, it's silently skipped (not an error).
 - Additionally, `ResultPersistenceService.save()` catches
   `DataIntegrityViolationException` in case of a race condition between the
@@ -124,17 +141,18 @@ failures (5xx, delays) via WireMock stubs — which is exactly how
 src/main/java/com/enrichment/service/
 ├── config/          RabbitMQ topology, RestClient
 ├── dto/              IncomingMessage, EnrichmentApiRequest/Response, OutgoingMessage
-├── entity/           ResultEntity (JPA)
+├── entity/           ResultEntity, OutboxEntity (JPA)
 ├── exception/        EnrichmentException, TransientEnrichmentException
 ├── messaging/         EnrichmentMessageListener (@RabbitListener)
-├── repository/        ResultRepository
+├── repository/        ResultRepository, OutboxRepository
 └── service/           EnrichmentService, ExternalApiClient,
-                        ResultPersistenceService, ResultPublisher
+                        ResultPersistenceService, OutboxPublisher
 ```
 
 ## Message formats
 
 **Incoming** (`enrichment.input.exchange`, routing key `enrichment.input`):
+
 ```json
 {
   "messageId": "123e4567-e89b-12d3-a456-426614174000",
@@ -145,6 +163,7 @@ src/main/java/com/enrichment/service/
 ```
 
 **Outgoing** (`enrichment.output.exchange`, routing key `enrichment.output`):
+
 ```json
 {
   "logId": 654321,
@@ -168,6 +187,7 @@ You can publish a test message via the RabbitMQ management UI
 Publish message, routing key `enrichment.input`) with the payload above.
 
 Check the result:
+
 ```bash
 docker compose exec postgres psql -U enrichment -d enrichment -c "SELECT * FROM result;"
 ```
@@ -180,6 +200,7 @@ mvn test
 
 - `EnrichmentServiceTest` — unit tests for the business logic (Mockito).
 - `ExternalApiClientTest` — tests the retry logic via an embedded WireMock server.
+- `ResultPersistenceServiceTest` — tests for outbox pattern.
 - `EnrichmentFlowIntegrationTest` — full E2E flow via Testcontainers (real
   Postgres + RabbitMQ) + WireMock: publishes an incoming message and verifies
   both the DB row and the outgoing queue message.
@@ -188,7 +209,8 @@ mvn test
 
 ## Possible future improvements (beyond the scope of this assignment)
 
-- Transactional Outbox instead of publishing directly after commit (see point 3 above).
+- Debezium/CDC instead of polling for `OutboxPublisher` (see point 3 above) — removes the 1s delay and periodic SELECT
+  load.
 - Spring Retry / `@Retryable` instead of the manual retry loop in `ExternalApiClient`.
 - Metrics (Micrometer) for the number of processed/dead-lettered messages.
 - `.env.example` + profiles for multiple environments, if staging/prod environments are added.

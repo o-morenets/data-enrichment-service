@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -17,17 +17,14 @@ public class ExternalApiConfig {
 
     @Bean
     public RestClient enrichmentRestClient(ExternalApiProperties properties) {
-        return RestClient.builder()
-                .baseUrl(properties.getBaseUrl())
-                .requestFactory(clientRequestFactory(properties))
-                .build();
-    }
-
-    private ClientHttpRequestFactory clientRequestFactory(ExternalApiProperties properties) {
-        var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
         factory.setReadTimeout((int) properties.getReadTimeout().toMillis());
-        return factory;
+
+        return RestClient.builder()
+                .baseUrl(properties.getBaseUrl())
+                .requestFactory(factory)
+                .build();
     }
 
     @Getter
