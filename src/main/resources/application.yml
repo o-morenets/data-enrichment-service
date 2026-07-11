@@ -41,6 +41,7 @@ app:
     input-dlq-routing-key: enrichment.input.dlq
     output-exchange: enrichment.output.exchange
     output-routing-key: enrichment.output
+    output-queue: enrichment.output.queue
 
   external-api:
     # Default (9090) assumes a standalone WireMock instance running locally,

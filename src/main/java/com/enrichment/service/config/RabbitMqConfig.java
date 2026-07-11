@@ -81,6 +81,19 @@ public class RabbitMqConfig {
         return new DirectExchange(properties.getOutputExchange(), true, false);
     }
 
+    @Bean
+    public Queue outputQueue() {
+        return QueueBuilder.durable("enrichment.output.queue")
+                .build();
+    }
+
+    @Bean
+    public Binding outputBinding() {
+        return BindingBuilder.bind(outputQueue())
+                .to(outputExchange())
+                .with(properties.getOutputRoutingKey());
+    }
+
     // ---------- Common infrastructure ----------
 
     @Bean
