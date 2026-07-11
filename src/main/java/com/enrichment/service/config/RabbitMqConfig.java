@@ -6,6 +6,7 @@ import lombok.Setter;
 import org.springframework.amqp.core.*;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.support.converter.DefaultJacksonJavaTypeMapper;
 import org.springframework.amqp.support.converter.JacksonJsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -84,7 +85,14 @@ public class RabbitMqConfig {
 
     @Bean
     public MessageConverter jsonMessageConverter() {
-        return new JacksonJsonMessageConverter();
+        JacksonJsonMessageConverter converter = new JacksonJsonMessageConverter();
+
+        DefaultJacksonJavaTypeMapper typeMapper = new DefaultJacksonJavaTypeMapper();
+        typeMapper.addTrustedPackages("com.enrichment.service.dto");
+
+        converter.setJavaTypeMapper(typeMapper);
+
+        return converter;
     }
 
     @Bean
@@ -96,8 +104,8 @@ public class RabbitMqConfig {
         return template;
     }
 
-    @Setter
     @Getter
+    @Setter
     @ConfigurationProperties(prefix = "app.rabbitmq")
     public static class RabbitProperties {
         private String inputExchange = "enrichment.input.exchange";

@@ -30,8 +30,8 @@ public class ExternalApiConfig {
         return factory;
     }
 
-    @Setter
     @Getter
+    @Setter
     @ConfigurationProperties(prefix = "app.external-api")
     public static class ExternalApiProperties {
         /** Base URL of the external enrichment service. */

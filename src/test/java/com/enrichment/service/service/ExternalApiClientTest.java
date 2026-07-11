@@ -8,6 +8,7 @@ import com.github.tomakehurst.wiremock.client.WireMock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -33,7 +34,10 @@ class ExternalApiClientTest {
         properties.setMaxRetries(3);
         properties.setRetryBackoff(Duration.ofMillis(10));
 
-        RestClient restClient = RestClient.builder().baseUrl(properties.getBaseUrl()).build();
+        RestClient restClient = RestClient.builder()
+                .baseUrl(properties.getBaseUrl())
+                .requestFactory(new SimpleClientHttpRequestFactory())
+                .build();
         client = new ExternalApiClient(restClient, properties);
     }
 
@@ -73,7 +77,8 @@ class ExternalApiClientTest {
 
     @Test
     void enrich_repeatedServerErrors_exhaustsRetriesAndThrowsTransient() {
-        stubFor(post(urlEqualTo("/api/enrich")).willReturn(aResponse().withStatus(500)));
+        stubFor(post(urlEqualTo("/api/enrich"))
+                .willReturn(aResponse().withStatus(500)));
 
         assertThatThrownBy(() -> client.enrich(12345678L, "request"))
                 .isInstanceOf(TransientEnrichmentException.class);
@@ -83,7 +88,8 @@ class ExternalApiClientTest {
 
     @Test
     void enrich_clientError_failsFastWithoutRetry() {
-        stubFor(post(urlEqualTo("/api/enrich")).willReturn(aResponse().withStatus(400)));
+        stubFor(post(urlEqualTo("/api/enrich"))
+                .willReturn(aResponse().withStatus(400)));
 
         assertThatThrownBy(() -> client.enrich(12345678L, "request"))
                 .isInstanceOf(EnrichmentException.class);

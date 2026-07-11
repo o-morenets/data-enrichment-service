@@ -15,20 +15,21 @@ import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.containers.RabbitMQContainer;
+import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
-import static com.github.tomakehurst.wiremock.client.WireMock.post;
-import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -43,36 +44,35 @@ import static org.awaitility.Awaitility.await;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 class EnrichmentFlowIntegrationTest {
 
-    static final PostgreSQLContainer<?> POSTGRES =
-            new PostgreSQLContainer<>("postgres:16-alpine")
-                    .withDatabaseName("enrichment")
-                    .withUsername("enrichment")
-                    .withPassword("enrichment");
+    @Container
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17")
+            .withDatabaseName("enrichment")
+            .withUsername("enrichment")
+            .withPassword("enrichment");
 
-    static final RabbitMQContainer RABBIT =
+    @Container
+    static RabbitMQContainer rabbit =
             new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
-    static WireMockServer wireMockServer;
-
-    static {
-        POSTGRES.start();
-        RABBIT.start();
-        wireMockServer = new WireMockServer(0);
-        wireMockServer.start();
-    }
+    static WireMockServer wireMockServer = new WireMockServer(wireMockConfig().dynamicPort());
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
-        registry.add("spring.datasource.username", POSTGRES::getUsername);
-        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
 
-        registry.add("spring.rabbitmq.host", RABBIT::getHost);
-        registry.add("spring.rabbitmq.port", RABBIT::getAmqpPort);
+        registry.add("spring.rabbitmq.host", rabbit::getHost);
+        registry.add("spring.rabbitmq.port", rabbit::getAmqpPort);
         registry.add("spring.rabbitmq.username", () -> "guest");
         registry.add("spring.rabbitmq.password", () -> "guest");
 
         registry.add("app.external-api.base-url", () -> "http://localhost:" + wireMockServer.port());
+    }
+
+    @BeforeAll
+    static void setUp() {
+        wireMockServer.start();
     }
 
     @AfterAll
@@ -89,16 +89,16 @@ class EnrichmentFlowIntegrationTest {
     @Autowired
     ResultRepository resultRepository;
 
-    @org.springframework.beans.factory.annotation.Value("${app.rabbitmq.input-exchange}")
+    @Value("${app.rabbitmq.input-exchange}")
     String inputExchange;
 
-    @org.springframework.beans.factory.annotation.Value("${app.rabbitmq.input-routing-key}")
+    @Value("${app.rabbitmq.input-routing-key}")
     String inputRoutingKey;
 
-    @org.springframework.beans.factory.annotation.Value("${app.rabbitmq.output-exchange}")
+    @Value("${app.rabbitmq.output-exchange}")
     String outputExchange;
 
-    @org.springframework.beans.factory.annotation.Value("${app.rabbitmq.output-routing-key}")
+    @Value("${app.rabbitmq.output-routing-key}")
     String outputRoutingKey;
 
     @Test

@@ -16,7 +16,6 @@ public class ResultPublisher {
 
     private final RabbitTemplate rabbitTemplate;
 
-
     public void publish(ResultEntity entity) {
         OutgoingMessage outgoingMessage = new OutgoingMessage(
                 entity.getId(),
