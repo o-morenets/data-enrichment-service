@@ -48,8 +48,7 @@ class EnrichmentFlowIntegrationTest {
             .withPassword("enrichment");
 
     @Container
-    static RabbitMQContainer rabbit =
-            new RabbitMQContainer("rabbitmq:3.13-management-alpine");
+    static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
     static WireMockServer wireMockServer = new WireMockServer(wireMockConfig().dynamicPort());
 

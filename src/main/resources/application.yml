@@ -26,6 +26,9 @@ spring:
     password: ${RABBITMQ_PASSWORD:guest}
     listener:
       simple:
+        concurrency: 3
+        max-concurrency: 10
+        prefetch: 5
         acknowledge-mode: auto
         default-requeue-rejected: false
         retry:

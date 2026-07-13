@@ -42,8 +42,8 @@ public class ResultPersistenceService {
                 .action(message.action())
                 .result(enrichedResult)
                 .build();
-        ResultEntity saved;
 
+        ResultEntity saved;
         try {
             saved = resultRepository.save(entity);
         } catch (DataIntegrityViolationException e) {

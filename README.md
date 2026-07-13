@@ -42,7 +42,6 @@ EnrichmentService.processMessage()
 Each step is deliberately isolated in its own Spring bean (`ExternalApiClient`,
 `ResultPersistenceService`, `OutboxPublisher`), while `EnrichmentService` only
 orchestrates the calls. This allows:
-
 - unit-testing the business logic with Mockito, mocking all I/O entirely;
 - applying `@Transactional` through the Spring proxy (the proxy wouldn't
   kick in if the method were called as `this.save(...)` from within the
@@ -52,9 +51,9 @@ orchestrates the calls. This allows:
 
 Two types of errors are distinguished when calling the external API:
 
-| Error type                                     | Example                               | Behavior                                                      |
-|------------------------------------------------|---------------------------------------|---------------------------------------------------------------|
-| **Unrecoverable** (`EnrichmentException`)      | HTTP 4xx (invalid request)            | Fails fast, no retries                                        |
+| Error type                              | Example                              | Behavior                                                  |
+|-------------------------------------------|----------------------------------------|--------------------------------------------------------------|
+| **Unrecoverable** (`EnrichmentException`) | HTTP 4xx (invalid request)             | Fails fast, no retries                                       |
 | **Transient** (`TransientEnrichmentException`) | HTTP 5xx, timeout, connection refused | Up to 3 retries with increasing backoff (200ms, 400ms, 600ms) |
 
 If the error persists after all retries (or an unrecoverable error occurs),
@@ -66,7 +65,6 @@ the **Dead Letter Queue** (`enrichment.input.queue.dlq`) — via the
 queue is declared in `RabbitMqConfig`.
 
 The DLQ allows for:
-
 - not losing messages that failed to process;
 - inspecting them manually (via the RabbitMQ management UI) and, if needed,
   republishing them to the main queue once the root cause is fixed (e.g. the
@@ -114,8 +112,8 @@ stricter latency requirements.
 
 - `message_id` has a `UNIQUE` constraint in the database.
 - Before processing, `EnrichmentService` checks for an existing row via
-  `findByMessageId` — if the
-  message was already processed, it's silently skipped (not an error).
+  `findByMessageId` — if the message was already processed, it's silently
+  skipped (not an error).
 - Additionally, `ResultPersistenceService.save()` catches
   `DataIntegrityViolationException` in case of a race condition between the
   check and the insert when multiple service instances process messages
@@ -135,6 +133,32 @@ is a genuine HTTP request, with real timeouts and the ability to simulate
 failures (5xx, delays) via WireMock stubs — which is exactly how
 `ExternalApiClientTest` is built.
 
+### 6. Asynchrony
+
+Asynchrony here is architectural, not about any single call: the producer
+publishes a message to the queue and moves on immediately, without waiting
+for processing. The listener (`EnrichmentMessageListener`) runs on
+background threads managed by Spring AMQP's `SimpleMessageListenerContainer`
+— not on an HTTP request thread (the application has no inbound REST
+endpoint for this flow at all).
+
+The number of consumer threads is set explicitly
+(`spring.rabbitmq.listener.simple.concurrency` = 3, `max-concurrency` = 10),
+so several messages can be processed in parallel. A required companion
+setting is `prefetch: 5`: without it, the default prefetch (250) would let
+one or two consumers grab almost the entire queue at once, and
+`max-concurrency` would effectively never kick in — the container only
+scales up new threads when the existing ones are actually busy with
+unacknowledged messages. `prefetch: 5` trades off some ack round-trip
+overhead for fair distribution across threads, which is the right call here
+since each message ties up a consumer for a while due to the synchronous,
+blocking call to the external API.
+
+This is exactly why idempotency (point 4) is critical: under parallel
+processing, different threads could in theory try to process redelivered
+duplicates at the same time, and the protection via `UNIQUE(message_id)` +
+the check in `ResultPersistenceService` is what saves this scenario.
+
 ## Project structure
 
 ```
@@ -152,7 +176,6 @@ src/main/java/com/enrichment/service/
 ## Message formats
 
 **Incoming** (`enrichment.input.exchange`, routing key `enrichment.input`):
-
 ```json
 {
   "messageId": "123e4567-e89b-12d3-a456-426614174000",
@@ -163,7 +186,6 @@ src/main/java/com/enrichment/service/
 ```
 
 **Outgoing** (`enrichment.output.exchange`, routing key `enrichment.output`):
-
 ```json
 {
   "logId": 654321,
@@ -187,7 +209,6 @@ You can publish a test message via the RabbitMQ management UI
 Publish message, routing key `enrichment.input`) with the payload above.
 
 Check the result:
-
 ```bash
 docker compose exec postgres psql -U enrichment -d enrichment -c "SELECT * FROM result;"
 ```
@@ -199,18 +220,20 @@ mvn test
 ```
 
 - `EnrichmentServiceTest` — unit tests for the business logic (Mockito).
+- `ResultPersistenceServiceTest` — verifies that `save()` writes both the
+  `result` row and the matching `outbox` row (payload, routing key) in one
+  go — the core of the Transactional Outbox implementation (see point 3).
 - `ExternalApiClientTest` — tests the retry logic via an embedded WireMock server.
-- `ResultPersistenceServiceTest` — tests for outbox pattern.
 - `EnrichmentFlowIntegrationTest` — full E2E flow via Testcontainers (real
   Postgres + RabbitMQ) + WireMock: publishes an incoming message and verifies
-  both the DB row and the outgoing queue message.
+  both the DB row and the outgoing queue message (round-tripped through the
+  outbox and `OutboxPublisher`).
 
 **Requirement:** the integration test needs a running Docker daemon.
 
 ## Possible future improvements (beyond the scope of this assignment)
 
-- Debezium/CDC instead of polling for `OutboxPublisher` (see point 3 above) — removes the 1s delay and periodic SELECT
-  load.
+- Debezium/CDC instead of polling for `OutboxPublisher` (see point 3 above) — removes the 1s delay and periodic SELECT load.
 - Spring Retry / `@Retryable` instead of the manual retry loop in `ExternalApiClient`.
 - Metrics (Micrometer) for the number of processed/dead-lettered messages.
 - `.env.example` + profiles for multiple environments, if staging/prod environments are added.
